@@ -1,0 +1,16 @@
+node_modules
+.env
+.env.*
+!.env.example
+data
+.git
+.gitignore
+*.sqlite
+*.sqlite-wal
+*.sqlite-shm
+*.pre-restore-*
+Thumbs.db
+.DS_Store
+README.md
+Caddyfile.example
+server/tests

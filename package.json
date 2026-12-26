@@ -1,0 +1,25 @@
+{
+  "name": "shreeji-bava",
+  "version": "1.0.0",
+  "description": "Private expense manager for Home, Shop and Family expenses (Shreeji Bava PWA)",
+  "private": true,
+  "type": "commonjs",
+  "main": "server/index.js",
+  "engines": {
+    "node": ">=22.13.0"
+  },
+  "scripts": {
+    "start": "node server/index.js",
+    "dev": "node --watch server/index.js",
+    "setup-admin": "node server/scripts/setup-admin.js",
+    "backup": "node server/scripts/backup.js",
+    "restore": "node server/scripts/restore.js",
+    "test": "node server/tests/e2e.test.js"
+  },
+  "dependencies": {
+    "dejavu-fonts-ttf": "^2.37.3",
+    "express": "^5.3.0",
+    "multer": "^2.5.0",
+    "pdfkit": "^0.17.2"
+  }
+}

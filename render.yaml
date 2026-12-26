@@ -1,0 +1,32 @@
+# Render Blueprint for Shreeji Bava Expense Manager
+# Note: Persistent disks on Render require a Starter (paid) web service plan.
+services:
+  - type: web
+    name: shreeji-bava
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    disk:
+      name: shreeji-bava-data
+      mountPath: /data
+      sizeGB: 1
+    envVars:
+      - key: NODE_ENV
+        value: production
+      - key: HOST
+        value: 0.0.0.0
+      - key: COOKIE_SECURE
+        value: "true"
+      - key: TRUST_PROXY
+        value: "true"
+      - key: DATA_DIR
+        value: /data
+      - key: DB_PATH
+        value: /data/shreeji-bava.sqlite
+      - key: RECEIPTS_DIR
+        value: /data/receipts
+      - key: BACKUPS_DIR
+        value: /data/backups
+      - key: APP_TIMEZONE
+        value: Asia/Kolkata
