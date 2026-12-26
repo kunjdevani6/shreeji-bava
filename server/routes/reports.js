@@ -40,8 +40,8 @@ const FONT_PATHS = resolveFontPaths();
  * Shared filter + report aggregation builder used by BOTH JSON summary and PDF export
  * so totals, categories, and transactions always match exactly.
  */
-function buildReportData(db, user, query) {
-  const scopeInfo = resolveAccessScope(db, user, query);
+async function buildReportData(db, user, query) {
+  const scopeInfo = await resolveAccessScope(db, user, query);
   if (scopeInfo.error) {
     return { error: scopeInfo.error, status: scopeInfo.status };
   }
@@ -74,9 +74,9 @@ function buildReportData(db, user, query) {
   }
   let categoryLabel = 'All Categories';
   if (categoryId) {
-    const cat = db.prepare('SELECT id, name, section, owner_user_id FROM categories WHERE id = ?').get(categoryId);
+    const cat = await db.get('SELECT id, name, section, owner_user_id FROM categories WHERE id = ?', categoryId);
     if (!cat) return { error: 'Selected category not found.', status: 404 };
-    if (user.role !== 'admin' && cat.section !== 'Shop' && cat.owner_user_id !== user.id) {
+    if (user.role !== 'admin' && cat.section !== 'Shop' && Number(cat.owner_user_id) !== user.id) {
       return { error: 'Forbidden: You cannot filter by another user\'s category.', status: 403 };
     }
     categoryLabel = `${cat.name} (${cat.section})`;
@@ -105,8 +105,8 @@ function buildReportData(db, user, query) {
   const whereSql = `WHERE ${where.join(' AND ')}`;
 
   // Fetch exact matching transactions (each shared Shop expense has owner_user_id NULL and is counted ONCE).
-  const transactions = db.prepare(`
-    SELECT
+  const rawTransactions = await db.all(
+    `SELECT
       e.id,
       e.section,
       e.owner_user_id,
@@ -117,7 +117,7 @@ function buildReportData(db, user, query) {
       e.expense_date,
       e.payment_method,
       e.description,
-      CASE WHEN e.receipt_filename IS NOT NULL AND e.receipt_filename != '' THEN 1 ELSE 0 END AS has_receipt,
+      CASE WHEN e.receipt_filename IS NOT NULL AND e.receipt_filename <> '' THEN 1 ELSE 0 END AS has_receipt,
       creator.display_name AS created_by_name,
       updater.display_name AS updated_by_name,
       owner.display_name AS owner_name,
@@ -129,8 +129,19 @@ function buildReportData(db, user, query) {
     JOIN users updater ON updater.id = e.updated_by
     LEFT JOIN users owner ON owner.id = e.owner_user_id
     ${whereSql}
-    ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC
-  `).all(...params);
+    ORDER BY e.expense_date DESC, e.created_at DESC, e.id DESC`,
+    ...params
+  );
+
+  const transactions = rawTransactions.map((tx) => ({
+    ...tx,
+    id: Number(tx.id),
+    owner_user_id: tx.owner_user_id !== null ? Number(tx.owner_user_id) : null,
+    category_id: Number(tx.category_id),
+    amount_paise: Number(tx.amount_paise),
+    category_archived: Number(tx.category_archived) === 1,
+    has_receipt: Number(tx.has_receipt) === 1,
+  }));
 
   // Aggregate totals strictly from the same matched transactions
   let totalPaise = 0;
@@ -149,13 +160,13 @@ function buildReportData(db, user, query) {
     if (existingCat) {
       existingCat.total_paise += tx.amount_paise;
       existingCat.count += 1;
-      if (tx.category_archived === 1) existingCat.is_archived = true;
+      if (tx.category_archived) existingCat.is_archived = true;
     } else {
       categoryMap.set(catKey, {
         section: tx.section,
         category_id: tx.category_id,
         category_name: tx.category_name,
-        is_archived: tx.category_archived === 1,
+        is_archived: Boolean(tx.category_archived),
         total_paise: tx.amount_paise,
         count: 1,
       });
@@ -185,7 +196,7 @@ function buildReportData(db, user, query) {
   const curMonth = getCurrentMonthBoundsISO(today);
   const prevMonth = getPreviousMonthBoundsISO(today);
 
-  function computeMonthTotals(bounds) {
+  async function computeMonthTotals(bounds) {
     const mWhere = ['e.expense_date >= ?', 'e.expense_date <= ?'];
     const mParams = [bounds.start, bounds.end];
     if (scopeInfo.scope !== 'all') {
@@ -205,30 +216,31 @@ function buildReportData(db, user, query) {
       mParams.push(categoryId);
     }
 
-    const row = db.prepare(`
-      SELECT
+    const row = await db.get(
+      `SELECT
         COALESCE(SUM(e.amount_paise), 0) AS total_paise,
         COALESCE(SUM(CASE WHEN e.section = 'Home' THEN e.amount_paise ELSE 0 END), 0) AS home_paise,
         COALESCE(SUM(CASE WHEN e.section = 'Shop' THEN e.amount_paise ELSE 0 END), 0) AS shop_paise,
         COALESCE(SUM(CASE WHEN e.section = 'Family' THEN e.amount_paise ELSE 0 END), 0) AS family_paise,
         COUNT(*) AS count
       FROM expenses e
-      WHERE ${mWhere.join(' AND ')}
-    `).get(...mParams);
+      WHERE ${mWhere.join(' AND ')}`,
+      ...mParams
+    );
 
     return {
       start_date: bounds.start,
       end_date: bounds.end,
-      total_paise: row?.total_paise ?? 0,
-      Home: row?.home_paise ?? 0,
-      Shop: row?.shop_paise ?? 0,
-      Family: row?.family_paise ?? 0,
-      count: row?.count ?? 0,
+      total_paise: Number(row?.total_paise ?? 0),
+      Home: Number(row?.home_paise ?? 0),
+      Shop: Number(row?.shop_paise ?? 0),
+      Family: Number(row?.family_paise ?? 0),
+      count: Number(row?.count ?? 0),
     };
   }
 
-  const currentMonthStats = computeMonthTotals(curMonth);
-  const previousMonthStats = computeMonthTotals(prevMonth);
+  const currentMonthStats = await computeMonthTotals(curMonth);
+  const previousMonthStats = await computeMonthTotals(prevMonth);
   const diffPaise = currentMonthStats.total_paise - previousMonthStats.total_paise;
   const pctChange = previousMonthStats.total_paise > 0
     ? Math.round((diffPaise / previousMonthStats.total_paise) * 1000) / 10
@@ -268,8 +280,8 @@ function buildReportData(db, user, query) {
     },
     transactions: transactions.map((tx) => ({
       ...tx,
-      category_archived: tx.category_archived === 1,
-      has_receipt: tx.has_receipt === 1,
+      category_archived: Boolean(tx.category_archived),
+      has_receipt: Boolean(tx.has_receipt),
     })),
   };
 }
@@ -335,21 +347,30 @@ function daysBetween(startISO, endISO) {
 }
 
 // GET /api/reports/summary
-router.get('/summary', (req, res) => {
-  const db = getDb();
-  const data = buildReportData(db, req.user, req.query);
-  if (data.error) {
-    return res.status(data.status || 400).json({ error: data.error });
+router.get('/summary', async (req, res, next) => {
+  try {
+    const db = getDb();
+    const data = await buildReportData(db, req.user, req.query);
+    if (data.error) {
+      return res.status(data.status || 400).json({ error: data.error });
+    }
+    return res.json(data);
+  } catch (err) {
+    return next(err);
   }
-  return res.json(data);
 });
 
 // GET /api/reports/pdf — Server-generated printable A4 PDF with repeated table headers
-router.get('/pdf', (req, res) => {
-  const db = getDb();
-  const data = buildReportData(db, req.user, req.query);
-  if (data.error) {
-    return res.status(data.status || 400).json({ error: data.error });
+router.get('/pdf', async (req, res, next) => {
+  let data;
+  try {
+    const db = getDb();
+    data = await buildReportData(db, req.user, req.query);
+    if (data.error) {
+      return res.status(data.status || 400).json({ error: data.error });
+    }
+  } catch (err) {
+    return next(err);
   }
 
   const fileSlug = `${data.period.period}-${data.period.startDate}_to_${data.period.endDate}`.replace(/[^a-zA-Z0-9_-]/g, '');

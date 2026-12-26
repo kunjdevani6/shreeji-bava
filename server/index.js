@@ -3,7 +3,8 @@
 const path = require('node:path');
 const express = require('express');
 const config = require('./config');
-const { getDb, closeDb } = require('./db');
+const { initDatabase, getDb, closeDb } = require('./db');
+const { isSupabaseStorageEnabled } = require('./utils/storage');
 const { csrfCheck, noStore } = require('./middleware/auth');
 
 const authRoutes = require('./routes/auth');
@@ -12,7 +13,7 @@ const expenseRoutes = require('./routes/expenses');
 const reportRoutes = require('./routes/reports');
 const adminRoutes = require('./routes/admin');
 
-function createApp() {
+async function createApp() {
   const app = express();
 
   app.disable('x-powered-by');
@@ -20,8 +21,8 @@ function createApp() {
     app.set('trust proxy', config.trustProxy);
   }
 
-  // Ensure DB schema is initialized
-  getDb();
+  // Initialize database schema (PostgreSQL if DATABASE_URL is set, otherwise local SQLite)
+  await initDatabase();
 
   // Security headers
   app.use((req, res, next) => {
@@ -54,15 +55,21 @@ function createApp() {
   app.use(express.urlencoded({ extended: false, limit: '1mb' }));
 
   // Health check (public, no private data)
-  app.get('/api/health', noStore, (req, res) => {
-    const db = getDb();
-    const userCount = db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE is_active = 1').get();
-    res.json({
-      status: 'ok',
-      app: config.appName,
-      needs_setup: (userCount?.cnt ?? 0) === 0,
-      time: new Date().toISOString(),
-    });
+  app.get('/api/health', noStore, async (req, res, next) => {
+    try {
+      const db = getDb();
+      const row = await db.get('SELECT COUNT(*) AS cnt FROM users WHERE is_active = 1');
+      return res.json({
+        status: 'ok',
+        app: config.appName,
+        database: db.dialect,
+        storage: isSupabaseStorageEnabled() ? 'supabase' : 'local',
+        needs_setup: Number(row?.cnt ?? 0) === 0,
+        time: new Date().toISOString(),
+      });
+    } catch (err) {
+      return next(err);
+    }
   });
 
   // Protect all /api routes from caching and CSRF
@@ -73,12 +80,10 @@ function createApp() {
   app.use('/api/reports', reportRoutes);
   app.use('/api/admin', adminRoutes);
 
-  // Unknown API routes return JSON 404
   app.use('/api', (req, res) => {
     res.status(404).json({ error: 'API endpoint not found.' });
   });
 
-  // Service worker should not be aggressively cached by HTTP layer
   app.get('/sw.js', (req, res) => {
     res.setHeader('Cache-Control', 'no-cache, no-store, must-revalidate');
     res.setHeader('Service-Worker-Allowed', '/');
@@ -91,7 +96,6 @@ function createApp() {
     res.sendFile(path.join(config.publicDir, 'manifest.webmanifest'));
   });
 
-  // Static frontend shell (no receipts are inside public/)
   app.use(express.static(config.publicDir, {
     index: false,
     etag: true,
@@ -103,7 +107,6 @@ function createApp() {
     },
   }));
 
-  // SPA fallback for client-side routes (History API)
   app.use((req, res, next) => {
     if (req.method !== 'GET' && req.method !== 'HEAD') return next();
     if (req.path.startsWith('/api/')) return next();
@@ -111,7 +114,6 @@ function createApp() {
     return res.sendFile(path.join(config.publicDir, 'index.html'));
   });
 
-  // Global error handler
   app.use((err, req, res, _next) => {
     console.error('Unhandled server error:', err);
     if (res.headersSent) return;
@@ -125,33 +127,39 @@ function createApp() {
 }
 
 if (require.main === module) {
-  const app = createApp();
-  const server = app.listen(config.port, config.host, () => {
-    const db = getDb();
-    const activeUsers = db.prepare('SELECT COUNT(*) AS cnt FROM users WHERE is_active = 1').get();
-    const displayHost = (config.host === '0.0.0.0' || config.host === '::') ? 'localhost' : config.host;
-    console.log(`${config.appName} server listening on http://${displayHost}:${config.port}`);
-    if (displayHost !== config.host) {
-      console.log(`Bound to ${config.host}:${config.port} (open http://localhost:${config.port} in your browser)`);
-    }
-    console.log(`Database: ${config.dbPath}`);
-    console.log(`Receipts directory: ${config.receiptsDir}`);
-    if ((activeUsers?.cnt ?? 0) === 0) {
-      console.log('Notice: No active accounts found yet. Run "npm run setup-admin" to create the admin account.');
-    }
-  });
+  createApp()
+    .then((app) => {
+      const server = app.listen(config.port, config.host, async () => {
+        const db = getDb();
+        const activeUsers = await db.get('SELECT COUNT(*) AS cnt FROM users WHERE is_active = 1');
+        const displayHost = (config.host === '0.0.0.0' || config.host === '::') ? 'localhost' : config.host;
+        console.log(`${config.appName} server listening on http://${displayHost}:${config.port}`);
+        if (displayHost !== config.host) {
+          console.log(`Bound to ${config.host}:${config.port} (open http://localhost:${config.port} in your browser)`);
+        }
+        console.log(`Database mode: ${db.dialect}`);
+        console.log(`Receipt storage: ${isSupabaseStorageEnabled() ? 'Supabase Private Bucket' : config.receiptsDir}`);
+        if (Number(activeUsers?.cnt ?? 0) === 0) {
+          console.log('Notice: No active accounts found yet. Run "npm run setup-admin" to create the admin account.');
+        }
+      });
 
-  function shutdown() {
-    console.log('Shutting down Shreeji Bava server...');
-    server.close(() => {
-      closeDb();
-      process.exit(0);
+      function shutdown() {
+        console.log('Shutting down Shreeji Bava server...');
+        server.close(async () => {
+          await closeDb();
+          process.exit(0);
+        });
+        setTimeout(() => process.exit(1), 5000).unref();
+      }
+
+      process.on('SIGINT', shutdown);
+      process.on('SIGTERM', shutdown);
+    })
+    .catch((err) => {
+      console.error('Failed to start Shreeji Bava server:', err);
+      process.exit(1);
     });
-    setTimeout(() => process.exit(1), 5000).unref();
-  }
-
-  process.on('SIGINT', shutdown);
-  process.on('SIGTERM', shutdown);
 }
 
 module.exports = { createApp };

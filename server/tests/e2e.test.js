@@ -17,7 +17,7 @@ process.env.RECEIPTS_DIR = path.join(tmpDir, 'receipts');
 process.env.BACKUPS_DIR = path.join(tmpDir, 'backups');
 
 const { createApp } = require('../index');
-const { getDb, seedUserCategories, closeDb } = require('../db');
+const { initDatabase, seedUserCategories, closeDb, toPgSql } = require('../db');
 const { hashPassword } = require('../utils/crypto');
 const { parseAmountToPaise, formatINR, resolveReportPeriod, nowISO } = require('../utils/format');
 
@@ -116,24 +116,37 @@ async function runTests() {
   assert.equal(yr.endDate, '2026-12-31');
   pass('Weekly (Mon-Sun), Monthly, and Yearly date boundaries');
 
+  // Check PostgreSQL placeholder converter preserves quoted '?' literals
+  assert.equal(
+    toPgSql("SELECT * FROM users WHERE username = ? AND note = 'why?' AND id = ?"),
+    "SELECT * FROM users WHERE username = $1 AND note = 'why?' AND id = $2"
+  );
+  const pgSchema = fs.readFileSync(path.resolve(__dirname, '../db/schema.pg.sql'), 'utf8');
+  assert.ok(pgSchema.includes('CREATE TABLE IF NOT EXISTS users'));
+  assert.ok(pgSchema.includes('CREATE TABLE IF NOT EXISTS expenses'));
+  assert.ok(pgSchema.includes('BIGINT NOT NULL CHECK (amount_paise > 0)'));
+  pass('PostgreSQL SQL converter & schema.pg.sql validated');
+
   // Seed initial admin in isolated test DB (simulating npm run setup-admin)
-  const db = getDb();
+  const db = await initDatabase();
   const ts = nowISO();
-  const adminRes = db.prepare(`
-    INSERT INTO users (username, display_name, password_hash, role, is_active, last_section, created_at, updated_at)
-    VALUES ('admin', 'Owner Admin', ?, 'admin', 1, 'Home', ?, ?)
-  `).run(hashPassword('AdminPass#123'), ts, ts);
-  const adminId = Number(adminRes.lastInsertRowid);
-  seedUserCategories(db, adminId, adminId);
+  const adminId = await db.insertGetId(
+    `INSERT INTO users (username, display_name, password_hash, role, is_active, last_section, created_at, updated_at)
+     VALUES ('admin', 'Owner Admin', ?, 'admin', 1, 'Home', ?, ?)`,
+    hashPassword('AdminPass#123'),
+    ts,
+    ts
+  );
+  await seedUserCategories(db, adminId, adminId);
 
   // Verify password is NOT stored in plaintext
-  const storedAdmin = db.prepare('SELECT password_hash FROM users WHERE id = ?').get(adminId);
+  const storedAdmin = await db.get('SELECT password_hash FROM users WHERE id = ?', adminId);
   assert.ok(storedAdmin.password_hash.startsWith('scrypt$'));
   assert.ok(!storedAdmin.password_hash.includes('AdminPass#123'));
   pass('Passwords securely hashed with scrypt + unique salt');
 
   // Start HTTP server on ephemeral port
-  const app = createApp();
+  const app = await createApp();
   const server = await new Promise((resolve) => {
     const s = app.listen(0, '127.0.0.1', () => resolve(s));
   });
@@ -485,16 +498,16 @@ async function runTests() {
     console.log(`\nAll ${results.length} automated test suites PASSED.`);
   } finally {
     server.close();
-    closeDb();
+    await closeDb();
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
     } catch { /* ignore cleanup errors */ }
   }
 }
 
-runTests().catch((err) => {
+runTests().catch(async (err) => {
   console.error('\nTEST FAILED:', err);
-  closeDb();
+  await closeDb();
   try { fs.rmSync(tmpDir, { recursive: true, force: true }); } catch { /* ignore */ }
   process.exit(1);
 });

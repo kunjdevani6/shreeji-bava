@@ -72,11 +72,23 @@ const config = {
     .filter(Boolean),
   maxReceiptBytes: Math.max(1024 * 1024, Number.parseInt(process.env.MAX_RECEIPT_BYTES || String(8 * 1024 * 1024), 10)),
   timezone: process.env.APP_TIMEZONE || 'Asia/Kolkata',
+  // Cloud PostgreSQL (Supabase Free / Neon / etc.) — when set, overrides local SQLite
+  databaseUrl: (process.env.DATABASE_URL || '').trim(),
+  databaseSsl: parseBool(process.env.DATABASE_SSL, Boolean((process.env.DATABASE_URL || '').trim() && !/localhost|127\.0\.0\.1/.test(process.env.DATABASE_URL || ''))),
+  // Optional private Supabase Storage bucket for receipt photos (required on stateless hosts like Render Free)
+  supabaseUrl: (process.env.SUPABASE_URL || '').trim(),
+  supabaseServiceKey: (process.env.SUPABASE_SERVICE_ROLE_KEY || '').trim(),
+  supabaseReceiptsBucket: (process.env.SUPABASE_RECEIPTS_BUCKET || 'shreeji-bava-receipts').trim(),
 };
 
-// Ensure data directories exist
-for (const dir of [dataDir, path.dirname(dbPath), receiptsDir, backupsDir]) {
-  fs.mkdirSync(dir, { recursive: true });
+// Ensure local directories exist when using local SQLite or local receipt storage
+if (!config.databaseUrl) {
+  for (const dir of [dataDir, path.dirname(dbPath), backupsDir]) {
+    fs.mkdirSync(dir, { recursive: true });
+  }
+}
+if (!config.supabaseUrl || !config.supabaseServiceKey) {
+  fs.mkdirSync(receiptsDir, { recursive: true });
 }
 
 module.exports = config;
