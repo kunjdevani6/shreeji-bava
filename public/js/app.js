@@ -257,6 +257,18 @@ setUnauthorizedHandler((msg) => {
   }
 });
 
+// Capture Android Chrome PWA install prompt so users can install with one tap
+window.addEventListener('beforeinstallprompt', (event) => {
+  event.preventDefault();
+  state.installPrompt = event;
+  window.dispatchEvent(new CustomEvent('sb:install-available'));
+});
+
+window.addEventListener('appinstalled', () => {
+  state.installPrompt = null;
+  window.dispatchEvent(new CustomEvent('sb:install-available'));
+});
+
 async function bootstrap() {
   // Register Service Worker (caches static shell ONLY, never private API data)
   if ('serviceWorker' in navigator) {

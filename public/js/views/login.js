@@ -3,7 +3,7 @@
 import { icons } from '../icons.js';
 import { esc } from '../format.js';
 import { apiRequest } from '../api.js';
-import { setAuthenticatedUser } from '../state.js';
+import { state, setAuthenticatedUser } from '../state.js';
 
 export function renderLogin(container, { navigate, notice = '' }) {
   container.innerHTML = `
@@ -71,10 +71,41 @@ export function renderLogin(container, { navigate, notice = '' }) {
           <button type="button" class="link-btn" id="goto-register">Create an account</button>
         </div>
       </section>
+
+      <div id="login-install-wrap" style="display:none;">
+        <button type="button" class="btn btn-secondary btn-block" id="btn-install-login">
+          ${icons.download(18)} Install Shreeji Bava App
+        </button>
+      </div>
     </main>
   `;
 
+  const installWrap = container.querySelector('#login-install-wrap');
+  const installBtn = container.querySelector('#btn-install-login');
+  function syncInstallBtn() {
+    if (!installWrap) return;
+    installWrap.style.display = state.installPrompt ? 'block' : 'none';
+  }
+  syncInstallBtn();
+  const onInstallAvail = () => {
+    if (!document.body.contains(installWrap)) {
+      window.removeEventListener('sb:install-available', onInstallAvail);
+      return;
+    }
+    syncInstallBtn();
+  };
+  window.addEventListener('sb:install-available', onInstallAvail);
+  installBtn.addEventListener('click', async () => {
+    const promptEvent = state.installPrompt;
+    if (!promptEvent) return;
+    promptEvent.prompt();
+    try { await promptEvent.userChoice; } catch { /* ignore */ }
+    state.installPrompt = null;
+    syncInstallBtn();
+  });
+
   container.querySelector('#goto-register').addEventListener('click', () => {
+    window.removeEventListener('sb:install-available', onInstallAvail);
     navigate('/register');
   });
 

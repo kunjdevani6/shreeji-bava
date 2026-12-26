@@ -1,10 +1,12 @@
 {
+  "id": "/",
   "name": "Shreeji Bava",
   "short_name": "Shreeji Bava",
   "description": "Private expense manager for Home, Shop, and Family expenses.",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
+  "prefer_related_applications": false,
   "orientation": "portrait",
   "background_color": "#EAE6DD",
   "theme_color": "#1D6F6A",

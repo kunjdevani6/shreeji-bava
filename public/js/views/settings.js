@@ -58,6 +58,15 @@ export function renderSettingsMenu(container, { navigate, goBack, performLogout 
           </button>
         ` : ''}
 
+        <button type="button" class="menu-item" id="btn-install-settings" style="display:none;">
+          <span class="menu-item-icon">${icons.download(20)}</span>
+          <div class="menu-item-body">
+            <div class="menu-item-title">Install App</div>
+            <div class="menu-item-sub">Add Shreeji Bava to your phone home screen</div>
+          </div>
+          ${icons.chevronRight(18)}
+        </button>
+
         <button type="button" class="menu-item menu-item-danger" id="btn-logout">
           <span class="menu-item-icon">${icons.logOut(20)}</span>
           <div class="menu-item-body">
@@ -73,6 +82,27 @@ export function renderSettingsMenu(container, { navigate, goBack, performLogout 
   container.querySelectorAll('[data-route]').forEach((btn) => {
     btn.addEventListener('click', () => navigate(btn.dataset.route));
   });
+
+  const installSettingsBtn = container.querySelector('#btn-install-settings');
+  if (installSettingsBtn) {
+    const syncInstall = () => {
+      if (!document.body.contains(installSettingsBtn)) {
+        window.removeEventListener('sb:install-available', syncInstall);
+        return;
+      }
+      installSettingsBtn.style.display = state.installPrompt ? 'flex' : 'none';
+    };
+    syncInstall();
+    window.addEventListener('sb:install-available', syncInstall);
+    installSettingsBtn.addEventListener('click', async () => {
+      const promptEvent = state.installPrompt;
+      if (!promptEvent) return;
+      promptEvent.prompt();
+      try { await promptEvent.userChoice; } catch { /* ignore */ }
+      state.installPrompt = null;
+      syncInstall();
+    });
+  }
 
   container.querySelector('#btn-logout').addEventListener('click', async () => {
     const confirmed = await openConfirmModal({

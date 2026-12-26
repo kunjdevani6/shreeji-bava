@@ -14,6 +14,8 @@ export const state = {
   beforeLeaveGuard: null,
   // Navigation history depth marker for reliable back navigation
   authEpoch: 0,
+  // Deferred Android Chrome PWA install prompt (cleared after use)
+  installPrompt: null,
 };
 
 export function setAuthenticatedUser(user) {
