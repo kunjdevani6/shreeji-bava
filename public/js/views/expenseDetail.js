@@ -69,6 +69,10 @@ export async function renderExpenseDetail(container, { id, navigate, goBack }) {
           <span class="detail-val">${esc(tx.category_name)}${tx.category_archived ? ' (archived)' : ''}</span>
         </div>
         <div class="detail-row">
+          <span class="detail-key">Spent By</span>
+          <span class="detail-val">${esc(tx.spent_by_name || tx.created_by_name)}${tx.spent_by_member_archived ? ' (archived)' : ''}</span>
+        </div>
+        <div class="detail-row">
           <span class="detail-key">Payment Method</span>
           <span class="detail-val">${esc(tx.payment_method)}</span>
         </div>

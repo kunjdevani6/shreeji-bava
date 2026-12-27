@@ -17,7 +17,26 @@ import {
 } from '../format.js';
 import { apiRequest, buildQuery } from '../api.js';
 import { state } from '../state.js';
-import { renderTopBar, renderLoading, showToast, openConfirmModal } from '../ui.js';
+import { renderTopBar, renderLoading, showToast, openConfirmModal, openFormModal } from '../ui.js';
+
+function getLastMemberKey() {
+  return state.user ? `sb_last_member_${state.user.id}` : null;
+}
+
+function getSavedLastMemberId() {
+  const key = getLastMemberKey();
+  if (!key) return '';
+  try { return localStorage.getItem(key) || ''; } catch { return ''; }
+}
+
+function saveLastMemberId(memberId) {
+  const key = getLastMemberKey();
+  if (!key) return;
+  try {
+    if (memberId) localStorage.setItem(key, String(memberId));
+    else localStorage.removeItem(key);
+  } catch { /* ignore */ }
+}
 
 export async function renderAddExpense(container, { navigate, goBack, editId = null }) {
   const isEdit = Boolean(editId);
@@ -32,20 +51,23 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
   container.querySelector('#btn-back').addEventListener('click', () => goBack());
 
   let categories = [];
+  let members = [];
   let existing = null;
 
   try {
     const reqs = [
       apiRequest(`/api/categories${buildQuery({ include_archived: isEdit ? 1 : 0 })}`),
+      apiRequest(`/api/members${buildQuery({ include_archived: isEdit ? 1 : 0 })}`),
     ];
     if (isEdit) {
       reqs.push(apiRequest(`/api/expenses/${editId}`));
     }
-    const [catRes, expRes] = await Promise.all(reqs);
+    const [catRes, memRes, expRes] = await Promise.all(reqs);
     categories = catRes.categories || [];
+    members = memRes.members || [];
     if (isEdit) {
       existing = expRes.expense;
-      // If editing another user's private expense as admin, load their private categories too
+      // If editing another user's private expense as admin, load their private categories & members too
       if (
         existing &&
         existing.section !== 'Shop' &&
@@ -53,12 +75,12 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
         existing.owner_user_id !== state.user.id &&
         state.user.role === 'admin'
       ) {
-        const ownerCats = await apiRequest(`/api/categories${buildQuery({
-          scope: 'user',
-          user_id: existing.owner_user_id,
-          include_archived: 1,
-        })}`);
+        const [ownerCats, ownerMems] = await Promise.all([
+          apiRequest(`/api/categories${buildQuery({ scope: 'user', user_id: existing.owner_user_id, include_archived: 1 })}`),
+          apiRequest(`/api/members${buildQuery({ scope: 'user', user_id: existing.owner_user_id, include_archived: 1 })}`),
+        ]);
         categories = ownerCats.categories || categories;
+        members = ownerMems.members || members;
       }
     }
     state.categories = categories;
@@ -93,18 +115,40 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
   function getFormSnapshot() {
     const amountEl = container.querySelector('#exp-amount');
     const catEl = container.querySelector('#exp-category');
+    const memEl = container.querySelector('#exp-member');
     const dateEl = container.querySelector('#exp-date');
     const descEl = container.querySelector('#exp-desc');
     return JSON.stringify({
       amount: amountEl ? amountEl.value.trim() : '',
       section: selectedSection,
       category_id: catEl ? catEl.value : '',
+      spent_by_member_id: memEl ? memEl.value : '',
       expense_date: dateEl ? dateEl.value : '',
       payment: selectedPayment,
       description: descEl ? descEl.value.trim() : '',
       hasNewFile: Boolean(selectedFile),
       removeExistingReceipt,
     });
+  }
+
+  function getSelectableMembers() {
+    return members.filter((m) => {
+      if (isEdit && existing && existing.spent_by_member_id && m.id === existing.spent_by_member_id) {
+        return true;
+      }
+      return !m.is_archived;
+    });
+  }
+
+  function defaultMemberValue() {
+    if (isEdit) {
+      return existing.spent_by_member_id ? String(existing.spent_by_member_id) : '';
+    }
+    const saved = getSavedLastMemberId();
+    if (saved && getSelectableMembers().some((m) => String(m.id) === String(saved))) {
+      return String(saved);
+    }
+    return '';
   }
 
   function isDirty() {
@@ -204,6 +248,23 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
               ${sectionCats.map((c) => `
                 <option value="${c.id}" ${String(c.id) === defaultCatId ? 'selected' : ''}>
                   ${esc(c.name)}${c.is_archived ? ' (archived)' : ''}
+                </option>
+              `).join('')}
+            </select>
+          </div>
+
+          <div class="field">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;margin-bottom:7px;">
+              <label class="label" for="exp-member" style="margin:0;">Spent By <span class="label-hint">(Who made this expense)</span></label>
+              <button type="button" class="btn btn-sm btn-secondary" id="btn-quick-add-member" style="min-height:32px;padding:4px 10px;font-size:0.8rem;">
+                ${icons.plus(14)} Add Name
+              </button>
+            </div>
+            <select id="exp-member" class="select">
+              <option value="">${esc(state.user?.display_name || 'Account Holder')} (Default)</option>
+              ${getSelectableMembers().map((m) => `
+                <option value="${m.id}" ${String(m.id) === defaultMemberValue() ? 'selected' : ''}>
+                  ${esc(m.name)}${m.is_archived ? ' (archived)' : ''}
                 </option>
               `).join('')}
             </select>
@@ -349,8 +410,71 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
     }
   }
 
+  function populateMemberDropdown(keepSelectedId = '') {
+    const select = container.querySelector('#exp-member');
+    if (!select) return;
+    const list = getSelectableMembers();
+    select.innerHTML = `<option value="">${esc(state.user?.display_name || 'Account Holder')} (Default)</option>` + list.map((m) => `
+      <option value="${m.id}" ${String(m.id) === String(keepSelectedId) ? 'selected' : ''}>
+        ${esc(m.name)}${m.is_archived ? ' (archived)' : ''}
+      </option>
+    `).join('');
+  }
+
   function bindFormEvents() {
     container.querySelector('#btn-back').addEventListener('click', () => goBack());
+
+    const quickAddMemBtn = container.querySelector('#btn-quick-add-member');
+    if (quickAddMemBtn) {
+      quickAddMemBtn.addEventListener('click', () => {
+        openFormModal({
+          title: 'Add Person Name',
+          contentHtml: `
+            <form id="quick-member-form">
+              <div class="field">
+                <label class="label" for="qm-name">Name <span class="label-hint">(e.g. Mom, Dad, Kunj)</span></label>
+                <input id="qm-name" type="text" class="input" placeholder="Enter name" maxlength="50" required />
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary" id="qm-cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary">Add Name</button>
+              </div>
+            </form>
+          `,
+          onMount: (root, close) => {
+            root.querySelector('#qm-cancel').addEventListener('click', close);
+            root.querySelector('#qm-name').focus();
+            root.querySelector('#quick-member-form').addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const name = root.querySelector('#qm-name').value.trim();
+              if (!name) return;
+              const body = { name };
+              if (
+                isEdit &&
+                existing &&
+                existing.section !== 'Shop' &&
+                existing.owner_user_id &&
+                state.user.role === 'admin'
+              ) {
+                body.owner_user_id = existing.owner_user_id;
+              }
+              try {
+                const res = await apiRequest('/api/members', { method: 'POST', body });
+                if (res?.member) {
+                  members.push(res.member);
+                  populateMemberDropdown(res.member.id);
+                  saveLastMemberId(res.member.id);
+                  showToast(`Added "${res.member.name}".`, 'success');
+                }
+                close();
+              } catch (err) {
+                showToast(err.message || 'Could not add name.', 'error');
+              }
+            });
+          },
+        });
+      });
+    }
 
     container.querySelectorAll('.section-pill').forEach((btn) => {
       btn.addEventListener('click', () => {
@@ -459,6 +583,7 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
           <div class="saved-amount">${formatINR(savedExpense.amount_paise)}</div>
           <div class="saved-meta">
             ${esc(savedExpense.section)} · ${esc(savedExpense.category_name)}<br />
+            Spent by <strong>${esc(savedExpense.spent_by_name || savedExpense.created_by_name)}</strong><br />
             ${formatDate(savedExpense.expense_date)} · ${esc(savedExpense.payment_method)}
           </div>
           <div class="btn-stack">
@@ -486,6 +611,7 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
 
     const amountInput = container.querySelector('#exp-amount');
     const catSelect = container.querySelector('#exp-category');
+    const memSelect = container.querySelector('#exp-member');
     const dateInput = container.querySelector('#exp-date');
     const descInput = container.querySelector('#exp-desc');
     const saveBtn = container.querySelector('#btn-save');
@@ -522,6 +648,9 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
     fd.append('amount', amtCheck.value);
     fd.append('section', selectedSection);
     fd.append('category_id', catSelect.value);
+    if (memSelect) {
+      fd.append('spent_by_member_id', memSelect.value);
+    }
     fd.append('expense_date', dateInput.value);
     fd.append('payment_method', selectedPayment);
     fd.append('description', descInput.value.trim());
@@ -542,6 +671,9 @@ export async function renderAddExpense(container, { navigate, goBack, editId = n
       const saved = res.expense;
       if (state.user) {
         state.user.last_section = selectedSection;
+      }
+      if (!isEdit && memSelect) {
+        saveLastMemberId(memSelect.value);
       }
 
       isSubmitting = false;

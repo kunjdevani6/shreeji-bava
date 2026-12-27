@@ -18,11 +18,13 @@ export function renderExpenses(container, { navigate, goBack }) {
     start_date: '',
     end_date: '',
     category_name: '',
+    spent_by_name: '',
     payment_method: 'All',
     q: '',
   };
   let filtersOpen = false;
   let categories = [];
+  let members = [];
   let searchTimer = null;
 
   container.innerHTML = `
@@ -61,7 +63,7 @@ export function renderExpenses(container, { navigate, goBack }) {
             <input type="date" id="f-end" class="input" style="min-height:42px;" />
           </div>
         </div>
-        <div class="grid-2" style="margin-bottom:12px;">
+        <div class="grid-2" style="margin-bottom:10px;">
           <div>
             <label class="label text-sm" for="f-category">Category</label>
             <select id="f-category" class="select" style="min-height:42px;">
@@ -75,6 +77,12 @@ export function renderExpenses(container, { navigate, goBack }) {
               ${PAYMENT_METHODS.map((pm) => `<option value="${pm}">${pm}</option>`).join('')}
             </select>
           </div>
+        </div>
+        <div style="margin-bottom:12px;">
+          <label class="label text-sm" for="f-member">Spent By</label>
+          <select id="f-member" class="select" style="min-height:42px;">
+            <option value="">All People</option>
+          </select>
         </div>
         <div class="btn-row">
           <button type="button" class="btn btn-ghost btn-sm" id="btn-clear-filters">Clear Filters</button>
@@ -116,14 +124,31 @@ export function renderExpenses(container, { navigate, goBack }) {
     `).join('');
   }
 
+  function populateMemberOptions() {
+    const sel = container.querySelector('#f-member');
+    if (!sel) return;
+    const names = new Set();
+    if (state.user?.display_name) names.add(state.user.display_name);
+    for (const m of members) names.add(m.name);
+    const sorted = Array.from(names).sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = `<option value="">All People</option>` + sorted.map((name) => `
+      <option value="${esc(name)}" ${filters.spent_by_name === name ? 'selected' : ''}>${esc(name)}</option>
+    `).join('');
+  }
+
   async function loadCategories() {
     try {
       const qs = buildQuery({ ...getScopeParams(), include_archived: 1 });
-      const data = await apiRequest(`/api/categories${qs}`);
-      categories = data.categories || [];
+      const [catData, memData] = await Promise.all([
+        apiRequest(`/api/categories${qs}`),
+        apiRequest(`/api/members${qs}`),
+      ]);
+      categories = catData.categories || [];
+      members = memData.members || [];
       populateCategoryOptions();
+      populateMemberOptions();
     } catch {
-      // ignore non-fatal category dropdown failure
+      // ignore non-fatal dropdown failure
     }
   }
 
@@ -139,6 +164,7 @@ export function renderExpenses(container, { navigate, goBack }) {
         start_date: filters.start_date,
         end_date: filters.end_date,
         category_name: filters.category_name,
+        spent_by_name: filters.spent_by_name,
         payment_method: filters.payment_method,
         q: filters.q,
         limit: 300,
@@ -200,6 +226,7 @@ export function renderExpenses(container, { navigate, goBack }) {
               <div class="tx-meta">
                 <span>${formatDate(tx.expense_date)}</span>
                 <span class="${sectionBadgeClass(tx.section)}">${esc(tx.section)}</span>
+                <span class="badge">${icons.user(12)} ${esc(tx.spent_by_name || tx.created_by_name)}</span>
                 <span>${esc(tx.payment_method)}</span>
                 ${tx.has_receipt ? `<span title="Receipt attached" style="display:inline-flex;align-items:center;gap:2px;">${icons.paperclip(13)} Receipt</span>` : ''}
               </div>
@@ -253,6 +280,7 @@ export function renderExpenses(container, { navigate, goBack }) {
     filters.start_date = container.querySelector('#f-start').value;
     filters.end_date = container.querySelector('#f-end').value;
     filters.category_name = container.querySelector('#f-category').value;
+    filters.spent_by_name = container.querySelector('#f-member').value;
     filters.payment_method = container.querySelector('#f-payment').value;
     if (filters.start_date && filters.end_date && filters.start_date > filters.end_date) {
       return;
@@ -267,11 +295,13 @@ export function renderExpenses(container, { navigate, goBack }) {
     filters.start_date = '';
     filters.end_date = '';
     filters.category_name = '';
+    filters.spent_by_name = '';
     filters.payment_method = 'All';
     filters.q = '';
     container.querySelector('#f-start').value = '';
     container.querySelector('#f-end').value = '';
     container.querySelector('#f-category').value = '';
+    container.querySelector('#f-member').value = '';
     container.querySelector('#f-payment').value = 'All';
     container.querySelector('#exp-search').value = '';
     loadExpenses();

@@ -6,7 +6,7 @@
  * NEVER cache /api/*, receipts, PDFs, or any authenticated user data.
  */
 
-const SHELL_CACHE = 'shreeji-bava-shell-v3';
+const SHELL_CACHE = 'shreeji-bava-shell-v4';
 
 const STATIC_SHELL_FILES = [
   '/',

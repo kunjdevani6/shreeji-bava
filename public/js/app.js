@@ -15,6 +15,7 @@ import {
   renderAccountSettings,
   renderChangePassword,
   renderManageCategories,
+  renderManageMembers,
   renderAdminUsers,
 } from './views/settings.js';
 
@@ -169,6 +170,10 @@ function renderRoute(path) {
   }
   if (path === '/settings/categories') {
     renderManageCategories(appEl, ctx);
+    return;
+  }
+  if (path === '/settings/members') {
+    renderManageMembers(appEl, ctx);
     return;
   }
   if (path === '/settings/admin') {

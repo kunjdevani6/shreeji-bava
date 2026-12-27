@@ -56,6 +56,25 @@ CREATE UNIQUE INDEX IF NOT EXISTS idx_categories_unique_name
 CREATE INDEX IF NOT EXISTS idx_categories_lookup
   ON categories(section, owner_user_id, is_archived, sort_order);
 
+-- Members ("Spent By" names inside each account / ID):
+-- Allows multiple people (e.g. Kunj, Mom, Dad) to share one login ID
+-- while tracking exactly who spent each expense.
+CREATE TABLE IF NOT EXISTS members (
+  id            INTEGER PRIMARY KEY AUTOINCREMENT,
+  owner_user_id INTEGER NOT NULL,
+  name          TEXT NOT NULL,
+  is_archived   INTEGER NOT NULL DEFAULT 0 CHECK (is_archived IN (0, 1)),
+  created_at    TEXT NOT NULL,
+  updated_at    TEXT NOT NULL,
+  FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE CASCADE
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS idx_members_unique_name
+  ON members(owner_user_id, LOWER(name));
+
+CREATE INDEX IF NOT EXISTS idx_members_owner
+  ON members(owner_user_id, is_archived, name);
+
 -- Expenses:
 --   Shop expenses have owner_user_id IS NULL (single shared Shop ledger).
 --   Home and Family expenses have owner_user_id = owning user's id (private to that user + admin audit).
@@ -65,6 +84,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   section               TEXT NOT NULL CHECK (section IN ('Home', 'Shop', 'Family')),
   owner_user_id         INTEGER,
   category_id           INTEGER NOT NULL,
+  spent_by_member_id    INTEGER,
   amount_paise          INTEGER NOT NULL CHECK (amount_paise > 0),
   expense_date          TEXT NOT NULL,
   payment_method        TEXT NOT NULL CHECK (payment_method IN ('Cash', 'UPI', 'Card', 'Bank Transfer')),
@@ -80,6 +100,7 @@ CREATE TABLE IF NOT EXISTS expenses (
   updated_at            TEXT NOT NULL,
   FOREIGN KEY (owner_user_id) REFERENCES users(id) ON DELETE RESTRICT,
   FOREIGN KEY (category_id) REFERENCES categories(id) ON DELETE RESTRICT,
+  FOREIGN KEY (spent_by_member_id) REFERENCES members(id) ON DELETE SET NULL,
   FOREIGN KEY (created_by) REFERENCES users(id) ON DELETE RESTRICT,
   FOREIGN KEY (updated_by) REFERENCES users(id) ON DELETE RESTRICT,
   CHECK (

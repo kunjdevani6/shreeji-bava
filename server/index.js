@@ -9,6 +9,7 @@ const { csrfCheck, noStore } = require('./middleware/auth');
 
 const authRoutes = require('./routes/auth');
 const categoryRoutes = require('./routes/categories');
+const memberRoutes = require('./routes/members');
 const expenseRoutes = require('./routes/expenses');
 const reportRoutes = require('./routes/reports');
 const adminRoutes = require('./routes/admin');
@@ -76,6 +77,7 @@ async function createApp() {
   app.use('/api', noStore, csrfCheck);
   app.use('/api/auth', authRoutes);
   app.use('/api/categories', categoryRoutes);
+  app.use('/api/members', memberRoutes);
   app.use('/api/expenses', expenseRoutes);
   app.use('/api/reports', reportRoutes);
   app.use('/api/admin', adminRoutes);

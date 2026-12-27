@@ -1,12 +1,16 @@
-// Dashboard screen — STRICTLY only the app name and 4 buttons in a 2×2 grid.
-// No totals, charts, recent transactions, banners, greetings, or other content.
+// Dashboard screen — ONLY the account's custom name (entered on signup/profile)
+// and 4 large buttons in a centered 2×2 grid.
 
 import { icons } from '../icons.js';
+import { esc } from '../format.js';
+import { state } from '../state.js';
 
 export function renderDashboard(container, { navigate }) {
+  const heading = (state.user?.display_name || '').trim() || 'Shreeji Bava';
+
   container.innerHTML = `
     <main class="dashboard-screen" aria-label="Dashboard">
-      <h1 class="dashboard-title">Shreeji Bava</h1>
+      <h1 class="dashboard-title">${esc(heading)}</h1>
       <nav class="dashboard-grid" aria-label="Main actions">
         <button type="button" class="dash-tile" data-route="/add">
           <span class="dash-tile-icon">${icons.plusCircle(28)}</span>

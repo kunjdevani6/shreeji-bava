@@ -38,6 +38,15 @@ export function renderSettingsMenu(container, { navigate, goBack, performLogout 
           ${icons.chevronRight(18)}
         </button>
 
+        <button type="button" class="menu-item" data-route="/settings/members">
+          <span class="menu-item-icon">${icons.users(20)}</span>
+          <div class="menu-item-body">
+            <div class="menu-item-title">Manage Names (Spent By)</div>
+            <div class="menu-item-sub">Add family or staff names sharing this account</div>
+          </div>
+          ${icons.chevronRight(18)}
+        </button>
+
         <button type="button" class="menu-item" data-route="/settings/categories">
           <span class="menu-item-icon">${icons.tag(20)}</span>
           <div class="menu-item-body">
@@ -124,10 +133,22 @@ export function renderAccountSettings(container, { goBack }) {
     <div class="screen">
       ${renderTopBar('My Account')}
       <section class="card">
-        <div class="detail-row">
-          <span class="detail-key">Display Name</span>
-          <span class="detail-val">${esc(u.display_name)}</span>
-        </div>
+        <h2 class="card-title">Expense Manager / Dashboard Name</h2>
+        <form id="profile-name-form" style="display:flex;gap:8px;align-items:center;">
+          <input
+            id="profile-display-name"
+            type="text"
+            class="input"
+            value="${esc(u.display_name)}"
+            maxlength="60"
+            style="min-height:44px;flex:1;"
+            required
+          />
+          <button type="submit" class="btn btn-primary btn-sm" style="min-height:44px;" id="profile-save-btn">Save</button>
+        </form>
+        <p class="text-sm muted" style="margin:8px 0 0;">This name appears as the main title on your dashboard.</p>
+      </section>
+      <section class="card">
         <div class="detail-row">
           <span class="detail-key">Username</span>
           <span class="detail-val">${esc(u.username)}</span>
@@ -146,11 +167,36 @@ export function renderAccountSettings(container, { goBack }) {
         </div>
       </section>
       <div class="alert alert-info">
-        Your Home and Family expenses are private to this account. Shop expenses are shared across all authorized accounts.
+        Your Home and Family expenses are private to this account. Multiple people can share this ID using <strong>Manage Names (Spent By)</strong>. Shop expenses are shared across all authorized accounts.
       </div>
     </div>
   `;
   container.querySelector('#btn-back').addEventListener('click', () => goBack());
+  container.querySelector('#profile-name-form').addEventListener('submit', async (e) => {
+    e.preventDefault();
+    const input = container.querySelector('#profile-display-name');
+    const btn = container.querySelector('#profile-save-btn');
+    const display_name = input.value.trim();
+    if (!display_name) return;
+    btn.disabled = true;
+    try {
+      const data = await apiRequest('/api/auth/profile', {
+        method: 'PATCH',
+        body: { display_name },
+      });
+      if (data?.user) {
+        state.user.display_name = data.user.display_name;
+        if (state.ledgerScope.scope === 'mine') {
+          state.ledgerScope.label = data.user.display_name;
+        }
+      }
+      showToast('Dashboard name updated.', 'success');
+    } catch (err) {
+      showToast(err.message || 'Could not update name.', 'error');
+    } finally {
+      btn.disabled = false;
+    }
+  });
 }
 
 export function renderChangePassword(container, { goBack }) {
@@ -439,6 +485,180 @@ export function renderManageCategories(container, { goBack }) {
   }
 
   loadCategories();
+}
+
+export function renderManageMembers(container, { goBack }) {
+  let members = [];
+
+  container.innerHTML = `
+    <div class="screen">
+      ${renderTopBar('Manage Names')}
+      <div class="alert alert-info">
+        Add people who share this login ID (e.g., <strong>Kunj</strong>, <strong>Mom</strong>, <strong>Dad</strong>). Choose their name when adding an expense to track who spent how much in Reports &amp; PDF.
+      </div>
+      <div id="members-body">${renderLoading('Loading names…')}</div>
+    </div>
+  `;
+
+  container.querySelector('#btn-back').addEventListener('click', () => goBack());
+
+  async function loadMembers() {
+    const body = container.querySelector('#members-body');
+    try {
+      const data = await apiRequest(`/api/members${buildQuery({ include_archived: 1 })}`);
+      members = data.members || [];
+      renderList();
+    } catch (err) {
+      body.innerHTML = `<div class="alert alert-error">${esc(err.message || 'Could not load names.')}</div>`;
+    }
+  }
+
+  function renderList() {
+    const body = container.querySelector('#members-body');
+    if (!body) return;
+
+    const activeRows = members.filter((m) => !m.is_archived);
+    const archivedRows = members.filter((m) => m.is_archived);
+
+    body.innerHTML = `
+      <section class="card">
+        <form id="add-member-form" style="display:flex;gap:8px;align-items:center;">
+          <input
+            type="text"
+            id="new-member-name"
+            class="input"
+            placeholder="Add name (e.g. Mom, Dad, Kunj)"
+            maxlength="50"
+            style="min-height:44px;flex:1;"
+            required
+          />
+          <button type="submit" class="btn btn-primary btn-sm" style="min-height:44px;">
+            ${icons.plus(16)} Add
+          </button>
+        </form>
+      </section>
+
+      <section class="card">
+        <h2 class="card-title">Active Names (${activeRows.length})</h2>
+        ${activeRows.length === 0 ? `<p class="text-sm muted mb-0">No extra names added yet. Expenses currently default to <strong>${esc(state.user?.display_name || '')}</strong>.</p>` : activeRows.map((m) => `
+          <div class="cat-manage-row">
+            <div style="min-width:0;">
+              <div style="font-weight:650;word-break:break-word;">${esc(m.name)}</div>
+              <div class="text-sm muted">${m.expense_count} expense${m.expense_count === 1 ? '' : 's'} · ${formatINR(m.total_paise)}</div>
+            </div>
+            <div class="cat-manage-actions">
+              <button type="button" class="btn btn-sm btn-secondary" data-rename-mem="${m.id}" data-name="${esc(m.name)}" aria-label="Rename ${esc(m.name)}">${icons.edit(15)}</button>
+              <button type="button" class="btn btn-sm btn-taupe" data-archive-mem="${m.id}" data-name="${esc(m.name)}" aria-label="Archive ${esc(m.name)}">${icons.archive(15)}</button>
+            </div>
+          </div>
+        `).join('')}
+      </section>
+
+      ${archivedRows.length > 0 ? `
+        <section class="card-sand">
+          <h2 class="card-title">Archived Names (${archivedRows.length})</h2>
+          <p class="text-sm muted" style="margin-top:-6px;margin-bottom:10px;">Past expenses under archived names remain visible in History and Reports.</p>
+          ${archivedRows.map((m) => `
+            <div class="cat-manage-row">
+              <div style="min-width:0;">
+                <div style="font-weight:600;color:var(--text-muted);">${esc(m.name)}</div>
+                <div class="text-sm muted">${m.expense_count} past expense${m.expense_count === 1 ? '' : 's'} · ${formatINR(m.total_paise)}</div>
+              </div>
+              <button type="button" class="btn btn-sm btn-secondary" data-unarchive-mem="${m.id}">Restore</button>
+            </div>
+          `).join('')}
+        </section>
+      ` : ''}
+    `;
+
+    body.querySelector('#add-member-form').addEventListener('submit', async (e) => {
+      e.preventDefault();
+      const input = body.querySelector('#new-member-name');
+      const name = input.value.trim();
+      if (!name) return;
+      try {
+        await apiRequest('/api/members', { method: 'POST', body: { name } });
+        input.value = '';
+        showToast(`Added "${name}".`, 'success');
+        await loadMembers();
+      } catch (err) {
+        showToast(err.message || 'Could not add name.', 'error');
+      }
+    });
+
+    body.querySelectorAll('[data-rename-mem]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.renameMem;
+        const oldName = btn.dataset.name;
+        openFormModal({
+          title: 'Rename Person',
+          contentHtml: `
+            <form id="rename-mem-form">
+              <div class="field">
+                <label class="label" for="rm-input">Name</label>
+                <input id="rm-input" type="text" class="input" value="${esc(oldName)}" maxlength="50" required />
+              </div>
+              <div class="btn-row">
+                <button type="button" class="btn btn-secondary" id="rm-cancel">Cancel</button>
+                <button type="submit" class="btn btn-primary">Save</button>
+              </div>
+            </form>
+          `,
+          onMount: (root, close) => {
+            root.querySelector('#rm-cancel').addEventListener('click', close);
+            root.querySelector('#rename-mem-form').addEventListener('submit', async (e) => {
+              e.preventDefault();
+              const name = root.querySelector('#rm-input').value.trim();
+              if (!name) return;
+              try {
+                await apiRequest(`/api/members/${id}`, { method: 'PATCH', body: { name } });
+                close();
+                showToast('Name updated.', 'success');
+                await loadMembers();
+              } catch (err) {
+                showToast(err.message || 'Rename failed.', 'error');
+              }
+            });
+          },
+        });
+      });
+    });
+
+    body.querySelectorAll('[data-archive-mem]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        const id = btn.dataset.archiveMem;
+        const name = btn.dataset.name;
+        const ok = await openConfirmModal({
+          title: 'Archive Name?',
+          message: `"${name}" will be hidden from new expense entry, but all past expenses will remain visible in History and Reports.`,
+          confirmText: 'Archive',
+          cancelText: 'Cancel',
+        });
+        if (!ok) return;
+        try {
+          await apiRequest(`/api/members/${id}/archive`, { method: 'POST' });
+          showToast('Name archived.', 'success');
+          await loadMembers();
+        } catch (err) {
+          showToast(err.message || 'Could not archive name.', 'error');
+        }
+      });
+    });
+
+    body.querySelectorAll('[data-unarchive-mem]').forEach((btn) => {
+      btn.addEventListener('click', async () => {
+        try {
+          await apiRequest(`/api/members/${btn.dataset.unarchiveMem}/unarchive`, { method: 'POST' });
+          showToast('Name restored.', 'success');
+          await loadMembers();
+        } catch (err) {
+          showToast(err.message || 'Could not restore name.', 'error');
+        }
+      });
+    });
+  }
+
+  loadMembers();
 }
 
 export function renderAdminUsers(container, { navigate, goBack }) {

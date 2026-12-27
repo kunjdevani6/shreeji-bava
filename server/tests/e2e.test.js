@@ -480,6 +480,91 @@ async function runTests() {
     assert.equal(r.json.user.last_section, 'Family');
     pass('Admin sees all user details and can update name, username & settings');
 
+    // 12c. Members ("Spent By" names inside 1 account) + Reports by_member + cross-user protection + profile rename
+    const homeAcc = new Client(baseUrl);
+    r = await homeAcc.req('/api/auth/register', {
+      method: 'POST',
+      body: { display_name: 'Home', username: 'homefamily', password: 'HomePass#123', confirm_password: 'HomePass#123' },
+    });
+    assert.equal(r.status, 201);
+    const homeCats = (await homeAcc.req('/api/categories')).json.categories;
+    const hGroc = homeCats.find((c) => c.section === 'Home' && c.name === 'Groceries');
+
+    const momRes = await homeAcc.req('/api/members', { method: 'POST', body: { name: 'Mom' } });
+    assert.equal(momRes.status, 201);
+    const momId = momRes.json.member.id;
+
+    const kunjRes = await homeAcc.req('/api/members', { method: 'POST', body: { name: 'Kunj' } });
+    assert.equal(kunjRes.status, 201);
+    const kunjId = kunjRes.json.member.id;
+
+    // Duplicate member name rejected
+    assert.equal((await homeAcc.req('/api/members', { method: 'POST', body: { name: 'mom' } })).status, 409);
+
+    // Another logged-in user cannot rename/archive or use homeAcc's member
+    const otherAcc = new Client(baseUrl);
+    await otherAcc.req('/api/auth/register', {
+      method: 'POST',
+      body: { display_name: 'Other', username: 'otheruser', password: 'OtherPass#123', confirm_password: 'OtherPass#123' },
+    });
+    const otherCat = (await otherAcc.req('/api/categories')).json.categories.find((c) => c.section === 'Home');
+    assert.equal((await otherAcc.req(`/api/members/${momId}`, { method: 'PATCH', body: { name: 'Hack' } })).status, 403);
+    assert.equal((await otherAcc.req(`/api/members/${momId}/archive`, { method: 'POST' })).status, 403);
+    assert.equal((await otherAcc.req('/api/expenses', {
+      method: 'POST',
+      body: {
+        amount: '50',
+        section: 'Home',
+        category_id: otherCat.id,
+        spent_by_member_id: momId,
+        expense_date: '2026-12-26',
+        payment_method: 'Cash',
+      },
+    })).status, 403);
+
+    // Mom spends 500, Kunj spends 300 inside the SAME "Home" account
+    const momExp = await homeAcc.req('/api/expenses', {
+      method: 'POST',
+      body: { amount: '500', section: 'Home', category_id: hGroc.id, spent_by_member_id: momId, expense_date: '2026-12-26', payment_method: 'Cash' },
+    });
+    assert.equal(momExp.status, 201);
+    assert.equal(momExp.json.expense.spent_by_name, 'Mom');
+
+    const kunjExp = await homeAcc.req('/api/expenses', {
+      method: 'POST',
+      body: { amount: '300', section: 'Home', category_id: hGroc.id, spent_by_member_id: kunjId, expense_date: '2026-12-26', payment_method: 'UPI' },
+    });
+    assert.equal(kunjExp.status, 201);
+    assert.equal(kunjExp.json.expense.spent_by_name, 'Kunj');
+
+    // Report by_member breakdown & spent_by_name filter
+    const homeReport = (await homeAcc.req('/api/reports/summary?period=monthly&year=2026&month=12&section=Home')).json;
+    const momStat = homeReport.by_member.find((m) => m.name === 'Mom');
+    const kunjStat = homeReport.by_member.find((m) => m.name === 'Kunj');
+    assert.ok(momStat && momStat.total_paise === 50000);
+    assert.ok(kunjStat && kunjStat.total_paise === 30000);
+
+    const momOnly = (await homeAcc.req('/api/reports/summary?period=monthly&year=2026&month=12&section=Home&spent_by_name=Mom')).json;
+    assert.equal(momOnly.totals.total_paise, 50000);
+    assert.equal(momOnly.totals.count, 1);
+
+    // Archiving Mom preserves her past expense in Reports
+    assert.equal((await homeAcc.req(`/api/members/${momId}/archive`, { method: 'POST' })).status, 200);
+    const afterArch = (await homeAcc.req('/api/reports/summary?period=monthly&year=2026&month=12&section=Home')).json;
+    assert.equal(afterArch.totals.total_paise, 80000);
+    assert.equal(afterArch.by_member.find((m) => m.name === 'Mom').is_archived, true);
+
+    // PDF export with Spent By column succeeds
+    const homePdf = await homeAcc.req('/api/reports/pdf?period=monthly&year=2026&month=12&section=Home');
+    assert.equal(homePdf.status, 200);
+    assert.equal(homePdf.headers.get('content-type'), 'application/pdf');
+
+    // User updates own dashboard/account name
+    r = await homeAcc.req('/api/auth/profile', { method: 'PATCH', body: { display_name: 'Devani Home' } });
+    assert.equal(r.status, 200);
+    assert.equal(r.json.user.display_name, 'Devani Home');
+    pass('Multiple member names per account, Spent By reports/PDF, archive safety & dashboard name rename');
+
     // 13. Static UI compliance checks (no pure white in CSS, clean dashboard)
     const cssRaw = fs.readFileSync(path.resolve(__dirname, '../../public/css/styles.css'), 'utf8');
     const css = cssRaw.replace(/\/\*[\s\S]*?\*\//g, '');
@@ -487,13 +572,13 @@ async function runTests() {
     assert.equal(whiteHits, null, `Found pure white color in CSS: ${whiteHits}`);
 
     const dashJs = fs.readFileSync(path.resolve(__dirname, '../../public/js/views/dashboard.js'), 'utf8');
-    assert.ok(dashJs.includes('Shreeji Bava'));
+    assert.ok(dashJs.includes('state.user?.display_name'));
     for (const label of ['Add Expense', 'Expenses', 'Reports', 'Settings']) {
       assert.ok(dashJs.includes(label));
     }
     assert.equal((dashJs.match(/class="dash-tile"/g) || []).length, 4);
     assert.ok(!/\b(total|totals|logout|greeting|welcome|recent|banner)\b/i.test(dashJs.split('export function')[1]));
-    pass('UI checks: strictly no pure white in CSS & clean 4-button dashboard');
+    pass('UI checks: strictly no pure white in CSS & clean custom-titled 4-button dashboard');
 
     console.log(`\nAll ${results.length} automated test suites PASSED.`);
   } finally {

@@ -172,6 +172,34 @@ router.get('/me', requireAuth, (req, res) => {
   return res.json({ user: serializeUser(req.user) });
 });
 
+// PATCH /api/auth/profile — Let user update their own Dashboard / Expense Manager name
+router.patch('/profile', requireAuth, async (req, res, next) => {
+  try {
+    const displayName = String(req.body?.display_name || '').trim().replace(/\s+/g, ' ');
+    if (!displayName || displayName.length > 60) {
+      return res.status(400).json({ error: 'Name must be 1–60 characters.' });
+    }
+    const db = getDb();
+    const ts = nowISO();
+    await db.run('UPDATE users SET display_name = ?, updated_at = ? WHERE id = ?', displayName, ts, req.user.id);
+    await logAudit(db, {
+      actorId: req.user.id,
+      action: 'update_profile',
+      entityType: 'user',
+      entityId: req.user.id,
+      details: { display_name: displayName },
+    });
+    const updated = await db.get(
+      `SELECT id, username, display_name, role, is_active, last_section, created_at, updated_at
+       FROM users WHERE id = ?`,
+      req.user.id
+    );
+    return res.json({ user: serializeUser(updated) });
+  } catch (err) {
+    return next(err);
+  }
+});
+
 // POST /api/auth/change-password
 router.post('/change-password', requireAuth, async (req, res, next) => {
   try {

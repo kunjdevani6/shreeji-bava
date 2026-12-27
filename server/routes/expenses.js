@@ -87,6 +87,9 @@ const EXPENSE_SELECT = `
     e.category_id,
     c.name AS category_name,
     c.is_archived AS category_archived,
+    e.spent_by_member_id,
+    m.name AS spent_by_member_name,
+    m.is_archived AS spent_by_member_archived,
     e.amount_paise,
     e.expense_date,
     e.payment_method,
@@ -107,6 +110,7 @@ const EXPENSE_SELECT = `
     e.updated_at
   FROM expenses e
   JOIN categories c ON c.id = e.category_id
+  LEFT JOIN members m ON m.id = e.spent_by_member_id
   JOIN users creator ON creator.id = e.created_by
   JOIN users updater ON updater.id = e.updated_by
   LEFT JOIN users owner ON owner.id = e.owner_user_id
@@ -114,6 +118,9 @@ const EXPENSE_SELECT = `
 
 function serializeExpense(row) {
   const hasReceipt = Number(row.has_receipt) === 1;
+  const spentByMemberId = row.spent_by_member_id !== null && row.spent_by_member_id !== undefined
+    ? Number(row.spent_by_member_id)
+    : null;
   return {
     id: Number(row.id),
     section: row.section,
@@ -123,6 +130,9 @@ function serializeExpense(row) {
     category_id: Number(row.category_id),
     category_name: row.category_name,
     category_archived: Number(row.category_archived) === 1,
+    spent_by_member_id: spentByMemberId,
+    spent_by_name: row.spent_by_member_name || row.created_by_name,
+    spent_by_member_archived: Number(row.spent_by_member_archived) === 1,
     amount_paise: Number(row.amount_paise),
     expense_date: row.expense_date,
     payment_method: row.payment_method,
@@ -218,11 +228,25 @@ router.get('/', async (req, res, next) => {
       params.push(paymentMethod);
     }
 
+    if (req.query.spent_by_member_id) {
+      const memberId = Number.parseInt(req.query.spent_by_member_id, 10);
+      if (!Number.isFinite(memberId) || memberId <= 0) {
+        return res.status(400).json({ error: 'Invalid spent_by_member_id filter.' });
+      }
+      where.push('e.spent_by_member_id = ?');
+      params.push(memberId);
+    }
+
+    if (req.query.spent_by_name) {
+      where.push('LOWER(COALESCE(m.name, creator.display_name)) = LOWER(?)');
+      params.push(String(req.query.spent_by_name).trim());
+    }
+
     const q = req.query.q ? String(req.query.q).trim() : '';
     if (q) {
       const like = `%${q.replace(/[%_]/g, '\\$&').toLowerCase()}%`;
-      where.push("(LOWER(e.description) LIKE ? ESCAPE '\\' OR LOWER(c.name) LIKE ? ESCAPE '\\')");
-      params.push(like, like);
+      where.push("(LOWER(e.description) LIKE ? ESCAPE '\\' OR LOWER(c.name) LIKE ? ESCAPE '\\' OR LOWER(COALESCE(m.name, creator.display_name)) LIKE ? ESCAPE '\\')");
+      params.push(like, like, like);
     }
 
     const whereSql = where.length ? `WHERE ${where.join(' AND ')}` : '';
@@ -233,6 +257,8 @@ router.get('/', async (req, res, next) => {
       `SELECT COUNT(*) AS total_count, COALESCE(SUM(e.amount_paise), 0) AS total_paise
        FROM expenses e
        JOIN categories c ON c.id = e.category_id
+       LEFT JOIN members m ON m.id = e.spent_by_member_id
+       JOIN users creator ON creator.id = e.created_by
        ${whereSql}`,
       ...params
     );
@@ -389,6 +415,25 @@ router.post('/', handleOptionalUpload, async (req, res, next) => {
       return res.status(400).json({ error: 'Selected category is archived. Please choose an active category.' });
     }
 
+    let spentByMemberId = null;
+    if (body.spent_by_member_id !== undefined && body.spent_by_member_id !== null && String(body.spent_by_member_id).trim() !== '') {
+      const mid = Number.parseInt(body.spent_by_member_id, 10);
+      if (!Number.isFinite(mid) || mid <= 0) {
+        return res.status(400).json({ error: 'Invalid person selected for Spent By.' });
+      }
+      const member = await db.get('SELECT * FROM members WHERE id = ?', mid);
+      if (!member) {
+        return res.status(400).json({ error: 'Selected person name does not exist.' });
+      }
+      if (req.user.role !== 'admin' && Number(member.owner_user_id) !== req.user.id) {
+        return res.status(403).json({ error: 'Forbidden: You cannot use another account\'s member name.' });
+      }
+      if (Number(member.is_archived) === 1) {
+        return res.status(400).json({ error: 'Selected name is archived. Please choose an active name.' });
+      }
+      spentByMemberId = Number(member.id);
+    }
+
     let savedReceipt = null;
     if (req.file) {
       const receiptResult = await saveReceiptFile(req.file);
@@ -404,14 +449,15 @@ router.post('/', handleOptionalUpload, async (req, res, next) => {
       newId = await db.transaction(async (tx) => {
         const id = await tx.insertGetId(
           `INSERT INTO expenses (
-            section, owner_user_id, category_id, amount_paise, expense_date,
+            section, owner_user_id, category_id, spent_by_member_id, amount_paise, expense_date,
             payment_method, description,
             receipt_filename, receipt_original_name, receipt_mime, receipt_size,
             client_request_id, created_by, updated_by, created_at, updated_at
-          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+          ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
           section,
           ownerUserId,
           categoryId,
+          spentByMemberId,
           amountPaise,
           expenseDate,
           paymentMethod,
@@ -513,6 +559,32 @@ router.put('/:id', handleOptionalUpload, async (req, res, next) => {
       return res.status(400).json({ error: 'Cannot switch to an archived category.' });
     }
 
+    let nextSpentByMemberId = existing.spent_by_member_id !== null && existing.spent_by_member_id !== undefined
+      ? Number(existing.spent_by_member_id)
+      : null;
+    if (body.spent_by_member_id !== undefined) {
+      const rawMid = String(body.spent_by_member_id ?? '').trim();
+      if (rawMid === '') {
+        nextSpentByMemberId = null;
+      } else {
+        const mid = Number.parseInt(rawMid, 10);
+        if (!Number.isFinite(mid) || mid <= 0) {
+          return res.status(400).json({ error: 'Invalid person selected for Spent By.' });
+        }
+        const member = await db.get('SELECT * FROM members WHERE id = ?', mid);
+        if (!member) {
+          return res.status(400).json({ error: 'Selected person name does not exist.' });
+        }
+        if (req.user.role !== 'admin' && Number(member.owner_user_id) !== req.user.id && Number(member.id) !== nextSpentByMemberId) {
+          return res.status(403).json({ error: 'Forbidden: You cannot use another account\'s member name.' });
+        }
+        if (Number(member.is_archived) === 1 && Number(member.id) !== nextSpentByMemberId) {
+          return res.status(400).json({ error: 'Cannot switch to an archived name.' });
+        }
+        nextSpentByMemberId = Number(member.id);
+      }
+    }
+
     let nextFilename = existing.receipt_filename;
     let nextOrigName = existing.receipt_original_name;
     let nextMime = existing.receipt_mime;
@@ -547,6 +619,7 @@ router.put('/:id', handleOptionalUpload, async (req, res, next) => {
            section = ?,
            owner_user_id = ?,
            category_id = ?,
+           spent_by_member_id = ?,
            amount_paise = ?,
            expense_date = ?,
            payment_method = ?,
@@ -561,6 +634,7 @@ router.put('/:id', handleOptionalUpload, async (req, res, next) => {
         section,
         nextOwnerUserId,
         categoryId,
+        nextSpentByMemberId,
         amountPaise,
         expenseDate,
         paymentMethod,

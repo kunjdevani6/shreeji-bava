@@ -20,13 +20,13 @@ export function renderRegister(container, { navigate }) {
 
         <form id="reg-form" novalidate autocomplete="on">
           <div class="field">
-            <label class="label" for="reg-name">Your Name <span class="label-hint">(Shown on your expenses)</span></label>
+            <label class="label" for="reg-name">Expense Manager Name <span class="label-hint">(Shown on your dashboard)</span></label>
             <input
               id="reg-name"
               name="display_name"
               type="text"
               class="input"
-              placeholder="e.g. Kunj Devani"
+              placeholder="e.g. Kunj Devani or Home"
               maxlength="60"
               autocomplete="name"
               required

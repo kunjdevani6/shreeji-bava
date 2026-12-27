@@ -68,6 +68,10 @@ async function buildReportData(db, user, query) {
     return { error: 'Invalid payment method filter.', status: 400 };
   }
 
+  const spentByName = query.spent_by_name && query.spent_by_name !== 'All'
+    ? String(query.spent_by_name).trim()
+    : '';
+
   const categoryId = query.category_id ? Number.parseInt(query.category_id, 10) : null;
   if (query.category_id && (!Number.isFinite(categoryId) || categoryId <= 0)) {
     return { error: 'Invalid category_id filter.', status: 400 };
@@ -101,6 +105,10 @@ async function buildReportData(db, user, query) {
     where.push('e.category_id = ?');
     params.push(categoryId);
   }
+  if (spentByName) {
+    where.push('LOWER(COALESCE(m.name, creator.display_name)) = LOWER(?)');
+    params.push(spentByName);
+  }
 
   const whereSql = `WHERE ${where.join(' AND ')}`;
 
@@ -113,6 +121,9 @@ async function buildReportData(db, user, query) {
       e.category_id,
       c.name AS category_name,
       c.is_archived AS category_archived,
+      e.spent_by_member_id,
+      m.name AS spent_by_member_name,
+      m.is_archived AS spent_by_member_archived,
       e.amount_paise,
       e.expense_date,
       e.payment_method,
@@ -125,6 +136,7 @@ async function buildReportData(db, user, query) {
       e.updated_at
     FROM expenses e
     JOIN categories c ON c.id = e.category_id
+    LEFT JOIN members m ON m.id = e.spent_by_member_id
     JOIN users creator ON creator.id = e.created_by
     JOIN users updater ON updater.id = e.updated_by
     LEFT JOIN users owner ON owner.id = e.owner_user_id
@@ -138,6 +150,9 @@ async function buildReportData(db, user, query) {
     id: Number(tx.id),
     owner_user_id: tx.owner_user_id !== null ? Number(tx.owner_user_id) : null,
     category_id: Number(tx.category_id),
+    spent_by_member_id: tx.spent_by_member_id !== null && tx.spent_by_member_id !== undefined ? Number(tx.spent_by_member_id) : null,
+    spent_by_name: tx.spent_by_member_name || tx.created_by_name,
+    spent_by_member_archived: Number(tx.spent_by_member_archived) === 1,
     amount_paise: Number(tx.amount_paise),
     category_archived: Number(tx.category_archived) === 1,
     has_receipt: Number(tx.has_receipt) === 1,
@@ -149,6 +164,7 @@ async function buildReportData(db, user, query) {
   const sectionCounts = { Home: 0, Shop: 0, Family: 0 };
   const categoryMap = new Map();
   const paymentMap = new Map();
+  const memberMap = new Map();
 
   for (const tx of transactions) {
     totalPaise += tx.amount_paise;
@@ -176,10 +192,33 @@ async function buildReportData(db, user, query) {
     payEntry.total_paise += tx.amount_paise;
     payEntry.count += 1;
     paymentMap.set(tx.payment_method, payEntry);
+
+    const mName = tx.spent_by_name || tx.created_by_name || 'Unknown';
+    const mKey = mName.toLowerCase();
+    const existingMem = memberMap.get(mKey);
+    if (existingMem) {
+      existingMem.total_paise += tx.amount_paise;
+      existingMem.count += 1;
+      if (tx.spent_by_member_archived) existingMem.is_archived = true;
+    } else {
+      memberMap.set(mKey, {
+        name: mName,
+        total_paise: tx.amount_paise,
+        count: 1,
+        is_archived: Boolean(tx.spent_by_member_archived),
+      });
+    }
   }
 
   const byCategory = Array.from(categoryMap.values())
     .sort((a, b) => b.total_paise - a.total_paise || a.category_name.localeCompare(b.category_name))
+    .map((item) => ({
+      ...item,
+      percentage: totalPaise > 0 ? Math.round((item.total_paise / totalPaise) * 1000) / 10 : 0,
+    }));
+
+  const byMember = Array.from(memberMap.values())
+    .sort((a, b) => b.total_paise - a.total_paise || a.name.localeCompare(b.name))
     .map((item) => ({
       ...item,
       percentage: totalPaise > 0 ? Math.round((item.total_paise / totalPaise) * 1000) / 10 : 0,
@@ -215,6 +254,10 @@ async function buildReportData(db, user, query) {
       mWhere.push('e.category_id = ?');
       mParams.push(categoryId);
     }
+    if (spentByName) {
+      mWhere.push('LOWER(COALESCE(m.name, creator.display_name)) = LOWER(?)');
+      mParams.push(spentByName);
+    }
 
     const row = await db.get(
       `SELECT
@@ -224,6 +267,8 @@ async function buildReportData(db, user, query) {
         COALESCE(SUM(CASE WHEN e.section = 'Family' THEN e.amount_paise ELSE 0 END), 0) AS family_paise,
         COUNT(*) AS count
       FROM expenses e
+      LEFT JOIN members m ON m.id = e.spent_by_member_id
+      JOIN users creator ON creator.id = e.created_by
       WHERE ${mWhere.join(' AND ')}`,
       ...mParams
     );
@@ -254,6 +299,7 @@ async function buildReportData(db, user, query) {
       payment_method: paymentMethod || 'All',
       category_id: categoryId,
       category_label: categoryLabel,
+      spent_by_name: spentByName || 'All',
     },
     totals: {
       total_paise: totalPaise,
@@ -264,6 +310,7 @@ async function buildReportData(db, user, query) {
       counts: sectionCounts,
     },
     by_category: byCategory,
+    by_member: byMember,
     by_payment: byPayment,
     trend,
     comparison: {
@@ -430,15 +477,15 @@ router.get('/pdf', async (req, res, next) => {
   doc.lineWidth(0.75).roundedRect(margin, headerTop, contentWidth, 68, 8).stroke(C.border);
 
   doc.font(fontBold).fontSize(20).fillColor(C.text)
-    .text('Shreeji Bava', margin + 16, headerTop + 13, { width: 320 });
+    .text(data.scope.label || 'Shreeji Bava', margin + 16, headerTop + 13, { width: 320, lineBreak: false, ellipsis: true });
   const periodTitleMap = {
     weekly: 'Weekly Expense Report (Mon–Sun)',
     monthly: 'Monthly Expense Report',
     yearly: 'Yearly Expense Report',
     custom: 'Custom Expense Report',
   };
-  doc.font(fontRegular).fontSize(10.5).fillColor(C.muted)
-    .text(periodTitleMap[data.period.period] || 'Expense Report', margin + 16, headerTop + 40, { width: 320 });
+  doc.font(fontRegular).fontSize(10).fillColor(C.muted)
+    .text(`${periodTitleMap[data.period.period] || 'Expense Report'} · Shreeji Bava`, margin + 16, headerTop + 40, { width: 320 });
 
   doc.font(fontBold).fontSize(9.5).fillColor(C.text)
     .text(data.period.label, margin + 300, headerTop + 16, { width: contentWidth - 316, align: 'right' });
@@ -452,6 +499,7 @@ router.get('/pdf', async (req, res, next) => {
   const filterParts = [
     `Section: ${data.filters.section}`,
     `Category: ${data.filters.category_label}`,
+    `Spent By: ${data.filters.spent_by_name}`,
     `Payment: ${data.filters.payment_method}`,
     `Generated: ${formatDateTimeDisplay(new Date().toISOString())}`,
   ];
@@ -552,6 +600,60 @@ router.get('/pdf', async (req, res, next) => {
     y += 14;
   }
 
+  // Section 1b: Spending by Person ("Spent By")
+  if (data.by_member && data.by_member.length > 0) {
+    if (y + 50 > bottomLimit) {
+      doc.addPage();
+      y = margin;
+    }
+    doc.font(fontBold).fontSize(11).fillColor(C.text).text('Spending by Person', margin, y);
+    y += 16;
+
+    const memCols = [
+      { label: 'Name', width: 297, align: 'left' },
+      { label: 'Items', width: 52, align: 'right' },
+      { label: 'Share', width: 62, align: 'right' },
+      { label: 'Amount', width: 112.28, align: 'right' },
+    ];
+
+    function drawMemberHeader() {
+      doc.rect(margin, y, contentWidth, 20).fill(C.sandHeader);
+      doc.lineWidth(0.5).moveTo(margin, y).lineTo(margin + contentWidth, y).stroke(C.border);
+      doc.moveTo(margin, y + 20).lineTo(margin + contentWidth, y + 20).stroke(C.border);
+      let x = margin;
+      doc.font(fontBold).fontSize(8).fillColor(C.text);
+      for (const col of memCols) {
+        doc.text(col.label, x + 5, y + 6, { width: col.width - 10, align: col.align, lineBreak: false });
+        x += col.width;
+      }
+      y += 20;
+    }
+
+    drawMemberHeader();
+    data.by_member.forEach((mem, idx) => {
+      if (y + 18 > bottomLimit) {
+        doc.addPage();
+        y = margin;
+        doc.font(fontBold).fontSize(10).fillColor(C.text).text('Spending by Person (continued)', margin, y);
+        y += 15;
+        drawMemberHeader();
+      }
+      if (idx % 2 === 1) {
+        doc.rect(margin, y, contentWidth, 18).fill(C.creamRow);
+      }
+      let x = margin;
+      doc.font(fontRegular).fontSize(8).fillColor(C.text);
+      const vals = [mem.name, String(mem.count), `${mem.percentage.toFixed(1)}%`, formatINR(mem.total_paise)];
+      memCols.forEach((col, cIdx) => {
+        doc.text(vals[cIdx], x + 5, y + 5, { width: col.width - 10, align: col.align, lineBreak: false, ellipsis: true });
+        x += col.width;
+      });
+      y += 18;
+      doc.lineWidth(0.3).moveTo(margin, y).lineTo(margin + contentWidth, y).stroke(C.border);
+    });
+    y += 14;
+  }
+
   // Section 2: Transactions Table (with repeated headers across pages!)
   if (y + 60 > bottomLimit) {
     doc.addPage();
@@ -562,12 +664,13 @@ router.get('/pdf', async (req, res, next) => {
   y += 16;
 
   const txCols = [
-    { label: 'Date', width: 66, align: 'left' },
-    { label: 'Section', width: 52, align: 'left' },
-    { label: 'Category', width: 102, align: 'left' },
-    { label: 'Description', width: 152, align: 'left' },
-    { label: 'Payment', width: 68, align: 'left' },
-    { label: 'Amount', width: 83.28, align: 'right' },
+    { label: 'Date', width: 62, align: 'left' },
+    { label: 'Section', width: 48, align: 'left' },
+    { label: 'Category', width: 92, align: 'left' },
+    { label: 'Spent By', width: 68, align: 'left' },
+    { label: 'Description', width: 112, align: 'left' },
+    { label: 'Payment', width: 62, align: 'left' },
+    { label: 'Amount', width: 79.28, align: 'right' },
   ];
 
   function drawTransactionHeader() {
@@ -575,9 +678,9 @@ router.get('/pdf', async (req, res, next) => {
     doc.lineWidth(0.6).moveTo(margin, y).lineTo(margin + contentWidth, y).stroke(C.border);
     doc.moveTo(margin, y + 22).lineTo(margin + contentWidth, y + 22).stroke(C.border);
     let x = margin;
-    doc.font(fontBold).fontSize(8).fillColor(C.text);
+    doc.font(fontBold).fontSize(7.6).fillColor(C.text);
     for (const col of txCols) {
-      doc.text(col.label, x + 4, y + 7, { width: col.width - 8, align: col.align, lineBreak: false });
+      doc.text(col.label, x + 3, y + 7, { width: col.width - 6, align: col.align, lineBreak: false });
       x += col.width;
     }
     y += 22;
@@ -593,9 +696,10 @@ router.get('/pdf', async (req, res, next) => {
     data.transactions.forEach((tx, idx) => {
       const descText = tx.description || '—';
       const catText = tx.category_archived ? `${tx.category_name} (archived)` : tx.category_name;
-      doc.font(fontRegular).fontSize(7.8);
-      const descHeight = doc.heightOfString(descText, { width: txCols[3].width - 8 });
-      const catHeight = doc.heightOfString(catText, { width: txCols[2].width - 8 });
+      const byText = tx.spent_by_name || tx.created_by_name || '—';
+      doc.font(fontRegular).fontSize(7.6);
+      const descHeight = doc.heightOfString(descText, { width: txCols[4].width - 6 });
+      const catHeight = doc.heightOfString(catText, { width: txCols[2].width - 6 });
       const rowHeight = Math.max(20, Math.min(60, Math.max(descHeight, catHeight) + 10));
 
       if (y + rowHeight > bottomLimit) {
@@ -615,15 +719,16 @@ router.get('/pdf', async (req, res, next) => {
         formatDateDisplay(tx.expense_date),
         tx.section,
         catText,
+        byText,
         descText,
         tx.payment_method,
         formatINR(tx.amount_paise),
       ];
 
       txCols.forEach((col, cIdx) => {
-        doc.font(cIdx === 5 ? fontBold : fontRegular).fontSize(7.8).fillColor(C.text);
-        doc.text(cells[cIdx], x + 4, y + 5, {
-          width: col.width - 8,
+        doc.font(cIdx === 6 ? fontBold : fontRegular).fontSize(7.5).fillColor(C.text);
+        doc.text(cells[cIdx], x + 3, y + 5, {
+          width: col.width - 6,
           height: rowHeight - 6,
           align: col.align,
           ellipsis: true,

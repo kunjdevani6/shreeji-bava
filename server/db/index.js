@@ -261,6 +261,24 @@ async function logAudit(db, { actorId = null, action, entityType, entityId = nul
   }
 }
 
+async function runMigrations(db) {
+  // Ensure spent_by_member_id column exists on pre-existing databases (zero data loss)
+  if (db.dialect === 'postgres') {
+    await db.exec(
+      'ALTER TABLE expenses ADD COLUMN IF NOT EXISTS spent_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL'
+    );
+  } else {
+    const cols = await db.all('PRAGMA table_info(expenses)');
+    const hasCol = cols.some((c) => c.name === 'spent_by_member_id');
+    if (!hasCol) {
+      await db.exec(
+        'ALTER TABLE expenses ADD COLUMN spent_by_member_id INTEGER REFERENCES members(id) ON DELETE SET NULL'
+      );
+    }
+  }
+  await db.exec('CREATE INDEX IF NOT EXISTS idx_expenses_spent_by ON expenses(spent_by_member_id)');
+}
+
 async function initDatabase() {
   if (adapterInstance) return adapterInstance;
   if (initPromise) return initPromise;
@@ -274,6 +292,7 @@ async function initDatabase() {
     const schemaFile = usePg ? 'schema.pg.sql' : 'schema.sql';
     const schemaSql = fs.readFileSync(path.join(__dirname, schemaFile), 'utf8');
     await db.exec(schemaSql);
+    await runMigrations(db);
     await seedShopCategories(db, null);
 
     // Purge expired sessions on startup

@@ -119,10 +119,12 @@ export function renderReports(container, { navigate, goBack }) {
     end_date: today,
     section: 'All',
     category_id: '',
+    spent_by_name: 'All',
     payment_method: 'All',
   };
 
   let categories = [];
+  let members = [];
 
   container.innerHTML = `
     <div class="screen screen-wide">
@@ -165,11 +167,19 @@ export function renderReports(container, { navigate, goBack }) {
             </select>
           </div>
         </div>
-        <div>
-          <label class="label text-sm" for="r-category">Category</label>
-          <select id="r-category" class="select" style="min-height:42px;">
-            <option value="">All Categories</option>
-          </select>
+        <div class="grid-2">
+          <div>
+            <label class="label text-sm" for="r-category">Category</label>
+            <select id="r-category" class="select" style="min-height:42px;">
+              <option value="">All Categories</option>
+            </select>
+          </div>
+          <div>
+            <label class="label text-sm" for="r-member">Spent By</label>
+            <select id="r-member" class="select" style="min-height:42px;">
+              <option value="All">All People</option>
+            </select>
+          </div>
         </div>
       </section>
 
@@ -209,6 +219,7 @@ export function renderReports(container, { navigate, goBack }) {
       end_date: opts.period === 'custom' ? opts.end_date : '',
       section: opts.section,
       category_id: opts.category_id,
+      spent_by_name: opts.spent_by_name,
       payment_method: opts.payment_method,
     };
   }
@@ -286,12 +297,29 @@ export function renderReports(container, { navigate, goBack }) {
     `).join('');
   }
 
+  function populateMembers() {
+    const sel = container.querySelector('#r-member');
+    if (!sel) return;
+    const names = new Set();
+    if (state.user?.display_name) names.add(state.user.display_name);
+    for (const m of members) names.add(m.name);
+    const sorted = Array.from(names).sort((a, b) => a.localeCompare(b));
+    sel.innerHTML = `<option value="All">All People</option>` + sorted.map((name) => `
+      <option value="${esc(name)}" ${opts.spent_by_name === name ? 'selected' : ''}>${esc(name)}</option>
+    `).join('');
+  }
+
   async function loadCategories() {
     try {
       const qs = buildQuery({ ...getScopeParams(), include_archived: 1 });
-      const data = await apiRequest(`/api/categories${qs}`);
-      categories = data.categories || [];
+      const [catData, memData] = await Promise.all([
+        apiRequest(`/api/categories${qs}`),
+        apiRequest(`/api/members${qs}`),
+      ]);
+      categories = catData.categories || [];
+      members = memData.members || [];
       populateCategories();
+      populateMembers();
     } catch {
       // non-fatal
     }
@@ -349,6 +377,24 @@ export function renderReports(container, { navigate, goBack }) {
         </div>
       `;
 
+    const memBarsHtml = !data.by_member || data.by_member.length === 0
+      ? '<p class="text-sm muted mb-0">No spending recorded for the selected filters.</p>'
+      : `
+        <div class="cat-bar-list">
+          ${data.by_member.map((m) => `
+            <div>
+              <div class="cat-bar-top">
+                <span class="cat-bar-name">${icons.user(14)} ${esc(m.name)}${m.is_archived ? ' <span class="badge badge-archived">archived</span>' : ''} <span class="text-sm muted" style="font-weight:400;">(${m.count} item${m.count === 1 ? '' : 's'})</span></span>
+                <span class="cat-bar-val">${formatINR(m.total_paise)} <span class="text-sm muted" style="font-weight:400;">(${m.percentage.toFixed(1)}%)</span></span>
+              </div>
+              <div class="cat-bar-track">
+                <div class="cat-bar-fill cat-bar-fill-family" style="width:${Math.max(2, m.percentage)}%;"></div>
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+
     const txHtml = data.transactions.length === 0
       ? '<p class="text-sm muted mb-0">No matching transactions.</p>'
       : `
@@ -362,6 +408,7 @@ export function renderReports(container, { navigate, goBack }) {
               <div class="tx-meta">
                 <span>${formatDate(tx.expense_date)}</span>
                 <span class="${sectionBadgeClass(tx.section)}">${esc(tx.section)}</span>
+                <span class="badge">${icons.user(12)} ${esc(tx.spent_by_name || tx.created_by_name)}</span>
                 <span>${esc(tx.payment_method)}</span>
               </div>
               ${tx.description ? `<div class="tx-desc">${esc(tx.description)}</div>` : ''}
@@ -417,6 +464,11 @@ export function renderReports(container, { navigate, goBack }) {
       </section>
 
       <section class="card">
+        <h2 class="card-title">Spending by Person</h2>
+        ${memBarsHtml}
+      </section>
+
+      <section class="card">
         <h2 class="card-title">Category-wise Spending</h2>
         ${t.total_paise > 0 ? renderDonutSVG(t) : ''}
         ${catBarsHtml}
@@ -462,6 +514,11 @@ export function renderReports(container, { navigate, goBack }) {
 
   container.querySelector('#r-category').addEventListener('change', (e) => {
     opts.category_id = e.target.value;
+    loadReport();
+  });
+
+  container.querySelector('#r-member').addEventListener('change', (e) => {
+    opts.spent_by_name = e.target.value;
     loadReport();
   });
 
