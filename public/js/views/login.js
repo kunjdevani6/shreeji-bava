@@ -77,6 +77,15 @@ export function renderLogin(container, { navigate, notice = '' }) {
           ${icons.download(18)} Install Shreeji Bava App
         </button>
       </div>
+
+      <button
+        type="button"
+        class="btn btn-block"
+        id="goto-admin-login"
+        style="background:var(--plum-soft);border-color:var(--plum-border);color:var(--plum-dark);"
+      >
+        ${icons.lock(17)} Admin Login
+      </button>
     </main>
   `;
 
@@ -107,6 +116,11 @@ export function renderLogin(container, { navigate, notice = '' }) {
   container.querySelector('#goto-register').addEventListener('click', () => {
     window.removeEventListener('sb:install-available', onInstallAvail);
     navigate('/register');
+  });
+
+  container.querySelector('#goto-admin-login').addEventListener('click', () => {
+    window.removeEventListener('sb:install-available', onInstallAvail);
+    navigate('/admin-login');
   });
 
   const form = container.querySelector('#login-form');

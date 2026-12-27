@@ -191,12 +191,18 @@ async function runTests() {
     assert.equal(r.status, 401);
     pass('Self-registration (forced member role, seeded categories) & unauthenticated block');
 
-    // 2. Admin login & creates two separate accounts (ravi & meera)
-    r = await admin.req('/api/auth/login', { method: 'POST', body: { username: 'admin', password: 'wrong' } });
+    // 2. Admin login (including dedicated /api/auth/admin-login) & creates two separate accounts (ravi & meera)
+    r = await admin.req('/api/auth/admin-login', { method: 'POST', body: { username: 'admin', password: 'wrong' } });
     assert.equal(r.status, 401);
-    r = await admin.req('/api/auth/login', { method: 'POST', body: { username: 'admin', password: 'AdminPass#123' } });
+    r = await admin.req('/api/auth/admin-login', { method: 'POST', body: { username: 'admin', password: 'AdminPass#123' } });
     assert.equal(r.status, 200);
     assert.equal(r.json.user.role, 'admin');
+
+    // Regular member (kiran) MUST be rejected from /api/auth/admin-login with 403 and no session cookie!
+    const kiranAdminTry = new Client(baseUrl);
+    r = await kiranAdminTry.req('/api/auth/admin-login', { method: 'POST', body: { username: 'kiran', password: 'KiranPass#123' } });
+    assert.equal(r.status, 403);
+    assert.equal(kiranAdminTry.cookie, '');
 
     r = await admin.req('/api/admin/users', {
       method: 'POST',

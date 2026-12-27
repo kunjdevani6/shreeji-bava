@@ -4,6 +4,7 @@ import { apiRequest, setUnauthorizedHandler } from './api.js';
 import { state, setAuthenticatedUser, clearPrivateState } from './state.js';
 import { closeModal, showToast } from './ui.js';
 import { renderLogin } from './views/login.js';
+import { renderAdminLogin } from './views/adminLogin.js';
 import { renderRegister } from './views/register.js';
 import { renderDashboard } from './views/dashboard.js';
 import { renderAddExpense } from './views/addExpense.js';
@@ -60,8 +61,8 @@ async function navigate(targetPath, { replace = false, skipGuard = false } = {})
 
   closeModal();
 
-  // Strictly block protected screens when logged out (allow /login and /register)
-  if (!state.user && path !== '/login' && path !== '/register') {
+  // Strictly block protected screens when logged out (allow /login, /register, /admin-login)
+  if (!state.user && path !== '/login' && path !== '/register' && path !== '/admin-login') {
     currentPath = '/login';
     history.replaceState({ path: '/login', epoch: state.authEpoch }, '', '/login');
     renderRoute('/login');
@@ -117,13 +118,17 @@ function renderRoute(path) {
       renderRegister(appEl, { navigate });
       return;
     }
+    if (path === '/admin-login') {
+      renderAdminLogin(appEl, { navigate });
+      return;
+    }
     const notice = pendingNotice;
     pendingNotice = '';
     renderLogin(appEl, { navigate, notice });
     return;
   }
 
-  if (path === '/login' || path === '/register') {
+  if (path === '/login' || path === '/register' || path === '/admin-login') {
     renderDashboard(appEl, { navigate, goBack, performLogout });
     return;
   }
@@ -194,9 +199,11 @@ window.addEventListener('popstate', async (event) => {
     return;
   }
 
-  // If logged out, NEVER allow Back to reopen a protected screen (allow /login and /register)
+  // If logged out, NEVER allow Back to reopen a protected screen (allow /login, /register, /admin-login)
   if (!state.user) {
-    const dest = window.location.pathname === '/register' ? '/register' : '/login';
+    const dest = (window.location.pathname === '/register' || window.location.pathname === '/admin-login')
+      ? window.location.pathname
+      : '/login';
     if (window.location.pathname !== dest) {
       history.replaceState({ path: dest, epoch: state.authEpoch }, '', dest);
     }
@@ -287,7 +294,7 @@ async function bootstrap() {
   try {
     const data = await apiRequest('/api/auth/me', { skipAuthRedirect: true });
     setAuthenticatedUser(data.user);
-    const landing = (requestedPath === '/login' || requestedPath === '/register') ? '/dashboard' : requestedPath;
+    const landing = (requestedPath === '/login' || requestedPath === '/register' || requestedPath === '/admin-login') ? '/dashboard' : requestedPath;
     currentPath = landing;
     history.replaceState({ path: landing, epoch: state.authEpoch }, '', landing);
     renderRoute(landing);
@@ -296,7 +303,7 @@ async function bootstrap() {
     if (err.isNetworkError) {
       pendingNotice = 'Unable to reach server. Please check your connection and try again.';
     }
-    const fallback = requestedPath === '/register' ? '/register' : '/login';
+    const fallback = (requestedPath === '/register' || requestedPath === '/admin-login') ? requestedPath : '/login';
     currentPath = fallback;
     history.replaceState({ path: fallback, epoch: state.authEpoch }, '', fallback);
     renderRoute(fallback);

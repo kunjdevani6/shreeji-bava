@@ -64,8 +64,8 @@ function serializeUser(u) {
   };
 }
 
-// POST /api/auth/login
-router.post('/login', async (req, res, next) => {
+// Shared login handler (requireAdminRole enforces admin-only login endpoint)
+async function handleLogin(req, res, next, { requireAdminRole = false } = {}) {
   try {
     const username = String(req.body?.username || '').trim();
     const password = String(req.body?.password || '');
@@ -100,6 +100,19 @@ router.post('/login', async (req, res, next) => {
       });
     }
 
+    if (requireAdminRole && user.role !== 'admin') {
+      await logAudit(db, {
+        actorId: Number(user.id),
+        action: 'admin_login_denied',
+        entityType: 'user',
+        entityId: Number(user.id),
+        details: { username: user.username },
+      });
+      return res.status(403).json({
+        error: 'Access denied. Only the admin account can sign in here.',
+      });
+    }
+
     clearFailures(attemptKey);
 
     const existingToken = parseCookies(req.headers.cookie)[config.cookieName];
@@ -126,7 +139,7 @@ router.post('/login', async (req, res, next) => {
 
     await logAudit(db, {
       actorId: Number(user.id),
-      action: 'login',
+      action: requireAdminRole ? 'admin_login' : 'login',
       entityType: 'user',
       entityId: Number(user.id),
       details: { username: user.username },
@@ -137,7 +150,13 @@ router.post('/login', async (req, res, next) => {
   } catch (err) {
     return next(err);
   }
-});
+}
+
+// POST /api/auth/login
+router.post('/login', (req, res, next) => handleLogin(req, res, next, { requireAdminRole: false }));
+
+// POST /api/auth/admin-login — Strictly admin accounts only (403 for members)
+router.post('/admin-login', (req, res, next) => handleLogin(req, res, next, { requireAdminRole: true }));
 
 // POST /api/auth/logout
 router.post('/logout', async (req, res, next) => {
